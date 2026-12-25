@@ -6,7 +6,6 @@
 #include <string.h>
 
 // Verified RVAs in UnityFramework (__TEXT vmaddr = 0)
-static constexpr uintptr_t kChooseAuthoritativeShotRVA     = 0x1F4E034;
 static constexpr uintptr_t kSetAzimuthRadRVA               = 0x1F850B8;
 static constexpr uintptr_t kSetTipOffsetRVA                = 0x1F85718;
 static constexpr uintptr_t kSetElevationDegRVA             = 0x1F855A8;
