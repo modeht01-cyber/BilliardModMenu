@@ -26,6 +26,9 @@ typedef void *(*il2cpp_type_get_object_t)(void *type);
 typedef void *(*il2cpp_class_get_field_from_name_t)(void *klass, const char *name);
 typedef void (*il2cpp_field_get_value_t)(void *obj, void *field, void *value);
 typedef void (*il2cpp_field_set_value_t)(void *obj, void *field, void *value);
+typedef void *(*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argsCount);
+typedef void *(*il2cpp_runtime_invoke_t)(void *method, void *obj, void **params, void **exc);
+typedef void *(*il2cpp_object_unbox_t)(void *obj);
 
 struct Il2CppArrayHeader {
     void *klass;
@@ -64,6 +67,9 @@ static il2cpp_type_get_object_t fn_type_get_object = nullptr;
 static il2cpp_class_get_field_from_name_t fn_get_field = nullptr;
 static il2cpp_field_get_value_t fn_field_get = nullptr;
 static il2cpp_field_set_value_t fn_field_set = nullptr;
+static il2cpp_class_get_method_from_name_t fn_get_method = nullptr;
+static il2cpp_runtime_invoke_t fn_runtime_invoke = nullptr;
+static il2cpp_object_unbox_t fn_unbox = nullptr;
 
 static void *gRunnerClass = nullptr;
 static void *gRunnerTypeObj = nullptr;
@@ -98,10 +104,13 @@ static bool InitIl2CppApi(void) {
         fn_get_field       = (il2cpp_class_get_field_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
         fn_field_get       = (il2cpp_field_get_value_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
         fn_field_set       = (il2cpp_field_set_value_t)dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
+        fn_get_method      = (il2cpp_class_get_method_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
+        fn_runtime_invoke  = (il2cpp_runtime_invoke_t)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+        fn_unbox           = (il2cpp_object_unbox_t)dlsym(RTLD_DEFAULT, "il2cpp_object_unbox");
     }
     return fn_domain_get && fn_thread_attach && fn_get_assemblies && fn_get_image &&
            fn_image_get_name && fn_class_from_name && fn_class_get_type && fn_type_get_object &&
-           fn_get_field && fn_field_get && fn_field_set;
+           fn_get_field && fn_field_get && fn_field_set && fn_get_method && fn_runtime_invoke && fn_unbox;
 }
 
 static void *FindImageByName(const char *targetName) {
@@ -186,9 +195,25 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
                 backend != nullptr, bridge != nullptr, cuePresenter != nullptr, stateMachine != nullptr, count];
     }
 
-    using ChooseShotFn = MatchAiDecisionBuf (*)(void *backend, void *bridge, int32_t skillTier, int32_t seed, void *method);
-    auto chooseFn = (ChooseShotFn)(gUnitySlide + kChooseAuthoritativeShotRVA);
-    MatchAiDecisionBuf dec = chooseFn(backend, bridge, 7, (int32_t)(CFAbsoluteTimeGetCurrent() * 1000.0), nullptr);
+    static void *chooseMethod = nullptr;
+    if (!chooseMethod) {
+        void *domImg = FindImageByName("Billiards.Match.Domain");
+        if (domImg) {
+            void *plannerKlass = fn_class_from_name(domImg, "Billiards.Match.Domain", "MatchAiPlanner");
+            if (plannerKlass) chooseMethod = fn_get_method(plannerKlass, "ChooseAuthoritativeShot", 4);
+        }
+    }
+    if (!chooseMethod) return @"Không tìm thấy ChooseAuthoritativeShot";
+
+    int32_t tier = 7;
+    int32_t seed = (int32_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
+    void *params[4] = { backend, bridge, &tier, &seed };
+    void *exc = nullptr;
+    void *boxedDec = fn_runtime_invoke(chooseMethod, nullptr, params, &exc);
+    if (exc || !boxedDec) {
+        return exc ? @"AI exception (đã chặn văng)" : @"AI trả về null";
+    }
+    MatchAiDecisionBuf dec = *(MatchAiDecisionBuf *)fn_unbox(boxedDec);
 
     if (dec.speedMps <= 0.05 || dec.speedMps > 50.0) {
         return [NSString stringWithFormat:@"AI kẹt speed=%.2f", dec.speedMps];
