@@ -13,6 +13,8 @@ static constexpr uintptr_t kSetElevationDegRVA             = 0x1F855A8;
 static constexpr uintptr_t kExecuteShotProgrammaticallyRVA = 0x1FF9784;
 static constexpr uintptr_t kGetCanSubmitShotNowRVA         = 0x1F66198;
 static constexpr uintptr_t kFindObjectsByTypeRVA           = 0x4BC7534;
+static constexpr uintptr_t kCanSkipPlaybackRVA             = 0x1FD45F0;
+static constexpr uintptr_t kBackgroundShotActiveRVA        = 0x1FBBB90;
 
 // IL2CPP C API types resolved via dlsym
 typedef void *(*il2cpp_domain_get_t)(void);
@@ -183,8 +185,18 @@ static bool CanRunnerSubmitShot(void *runner) {
     return (fn(stateMachine, nullptr) & 1) != 0;
 }
 
+static bool IsShotPlaybackActive(void *runner) {
+    if (!runner || !gSlideFound) return true;
+    using RunnerBoolFn = uint8_t (*)(void *, void *);
+    auto canSkip = (RunnerBoolFn)(gUnitySlide + kCanSkipPlaybackRVA);
+    auto backgroundActive = (RunnerBoolFn)(gUnitySlide + kBackgroundShotActiveRVA);
+    return (canSkip(runner, nullptr) & 1) || (backgroundActive(runner, nullptr) & 1);
+}
+
 static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     if (!runner || !gSlideFound) return @"Chưa vào trận";
+    if (IsShotPlaybackActive(runner)) return @"Chờ cú trước kết thúc";
+    if (!CanRunnerSubmitShot(runner)) return @"Chưa thể bắn";
     void *backend      = GetFieldPtr(runner, gFldBackend);
     void *bridge       = GetFieldPtr(runner, gFldBridge);
     void *shotConfig   = GetFieldPtr(runner, gFldShotConfig);
@@ -292,6 +304,10 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     void *runner = GetActiveMatchRunner(&count);
     if (!runner) {
         if (now > gHoldStatusUntil) self.statusLabel.text = @"Chưa vào trận";
+        return;
+    }
+    if (IsShotPlaybackActive(runner)) {
+        self.statusLabel.text = @"Chờ cú trước kết thúc";
         return;
     }
     if (now - gLastShotTime >= 2.5 && CanRunnerSubmitShot(runner)) {
