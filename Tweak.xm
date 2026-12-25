@@ -37,7 +37,7 @@ struct Il2CppArrayHeader {
     void *vector[1];
 };
 
-// MatchAiDecision returned via sret (x8)
+// MatchAiDecision layout (unboxed)
 struct MatchAiDecisionBuf {
     uint8_t pad0[8];
     double speedMps;      // +0x08
@@ -48,7 +48,6 @@ struct MatchAiDecisionBuf {
     uint8_t rest[208];    // +0x30..+0xFF safety padding
 };
 
-static std::atomic_bool gLongAim(false);
 static std::atomic_bool gAutoPlay(false);
 static uintptr_t gUnitySlide = 0;
 static bool gSlideFound = false;
@@ -76,8 +75,9 @@ static void *gFldBackend = nullptr;
 static void *gFldBridge = nullptr;
 static void *gFldCuePresenter = nullptr;
 static void *gFldStateMachine = nullptr;
-static void *gFldAimAssistMode = nullptr;
-static void *gFldOnlineLock = nullptr;
+static void *gFldExternalSnapshot = nullptr;
+static void *gFldExternalBalls = nullptr;
+static void *gFldCurrentBalls = nullptr;
 
 static bool InitIl2CppApi(void) {
     if (!gSlideFound) {
@@ -139,13 +139,14 @@ static bool EnsureRunnerMetadata(void) {
         if (!gRunnerClass) return false;
         void *type = fn_class_get_type(gRunnerClass);
         if (!type) return false;
-        gRunnerTypeObj = fn_type_get_object(type);
-        gFldBackend       = fn_get_field(gRunnerClass, "_backend");
-        gFldBridge        = fn_get_field(gRunnerClass, "_rulesBridge");
-        gFldCuePresenter  = fn_get_field(gRunnerClass, "_cuePresenter");
-        gFldStateMachine  = fn_get_field(gRunnerClass, "_stateMachine");
-        gFldAimAssistMode = fn_get_field(gRunnerClass, "_aimAssistMode");
-        gFldOnlineLock    = fn_get_field(gRunnerClass, "_onlineAimlineLockActive");
+        gRunnerTypeObj       = fn_type_get_object(type);
+        gFldBackend          = fn_get_field(gRunnerClass, "_backend");
+        gFldBridge           = fn_get_field(gRunnerClass, "_rulesBridge");
+        gFldCuePresenter     = fn_get_field(gRunnerClass, "_cuePresenter");
+        gFldStateMachine     = fn_get_field(gRunnerClass, "_stateMachine");
+        gFldExternalSnapshot = fn_get_field(gRunnerClass, "_externalAuthoritativeSnapshot");
+        gFldExternalBalls    = fn_get_field(gRunnerClass, "_externalAuthoritativeBalls");
+        gFldCurrentBalls     = fn_get_field(gRunnerClass, "_currentBallsBuffer");
     }
     return gRunnerTypeObj != nullptr;
 }
@@ -189,31 +190,54 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     void *cuePresenter = GetFieldPtr(runner, gFldCuePresenter);
     void *stateMachine = GetFieldPtr(runner, gFldStateMachine);
 
-    if (!backend || !bridge || !cuePresenter) {
+    if (!backend || !cuePresenter) {
         return [NSString stringWithFormat:@"Thiếu ptr B=%d R=%d C=%d S=%d N=%zu",
                 backend != nullptr, bridge != nullptr, cuePresenter != nullptr, stateMachine != nullptr, count];
     }
 
-    static void *chooseMethod = nullptr;
-    if (!chooseMethod) {
+    static void *plannerKlass = nullptr;
+    static void *chooseAuthMethod = nullptr;
+    static void *chooseSnapMethod = nullptr;
+    if (!plannerKlass) {
         void *domImg = FindImageByName("Billiards.Match.Domain");
         if (domImg) {
-            void *plannerKlass = fn_class_from_name(domImg, "Billiards.Match.Domain", "MatchAiPlanner");
-            if (plannerKlass) chooseMethod = fn_get_method(plannerKlass, "ChooseAuthoritativeShot", 4);
+            plannerKlass = fn_class_from_name(domImg, "Billiards.Match.Domain", "MatchAiPlanner");
+            if (plannerKlass) {
+                chooseAuthMethod = fn_get_method(plannerKlass, "ChooseAuthoritativeShot", 4);
+                chooseSnapMethod = fn_get_method(plannerKlass, "ChooseShotFromSnapshot", 7);
+            }
         }
     }
-    if (!chooseMethod) return @"Không tìm thấy ChooseAuthoritativeShot";
 
-    int32_t tier = 7;
+    int32_t tier = 7; // WorldClass
     int32_t seed = (int32_t)(CFAbsoluteTimeGetCurrent() * 1000.0);
-    void *params[4] = { backend, bridge, &tier, &seed };
     void *exc = nullptr;
-    void *boxedDec = fn_runtime_invoke(chooseMethod, nullptr, params, &exc);
+    void *boxedDec = nullptr;
+
+    if (bridge && chooseAuthMethod) {
+        void *params[4] = { backend, bridge, &tier, &seed };
+        boxedDec = fn_runtime_invoke(chooseAuthMethod, nullptr, params, &exc);
+    } else if (chooseSnapMethod) {
+        void *snapshot = GetFieldPtr(runner, gFldExternalSnapshot);
+        void *balls    = GetFieldPtr(runner, gFldExternalBalls);
+        if (!balls) balls = GetFieldPtr(runner, gFldCurrentBalls);
+        if (!snapshot || !balls) {
+            return [NSString stringWithFormat:@"Online thiếu Snp=%d Bls=%d",
+                    snapshot != nullptr, balls != nullptr];
+        }
+        uintptr_t cancelTokenZero = 0;
+        double maxThinkSec = 0.5;
+        void *params[7] = { backend, snapshot, balls, &tier, &seed, &cancelTokenZero, &maxThinkSec };
+        boxedDec = fn_runtime_invoke(chooseSnapMethod, nullptr, params, &exc);
+    } else {
+        return @"Không tìm thấy Planner";
+    }
+
     if (exc || !boxedDec) {
         return exc ? @"AI exception (đã chặn văng)" : @"AI trả về null";
     }
-    MatchAiDecisionBuf dec = *(MatchAiDecisionBuf *)fn_unbox(boxedDec);
 
+    MatchAiDecisionBuf dec = *(MatchAiDecisionBuf *)fn_unbox(boxedDec);
     if (dec.speedMps <= 0.05 || dec.speedMps > 50.0) {
         return [NSString stringWithFormat:@"AI kẹt speed=%.2f", dec.speedMps];
     }
@@ -241,7 +265,6 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
 
 @implementation BilliardMenu
 + (instancetype)shared { static BilliardMenu *m; static dispatch_once_t once; dispatch_once(&once, ^{ m=[BilliardMenu new]; }); return m; }
-- (void)longAimChanged:(UISwitch *)sender { gLongAim.store(sender.on, std::memory_order_relaxed); }
 - (void)autoPlayChanged:(UISwitch *)sender { gAutoPlay.store(sender.on, std::memory_order_relaxed); }
 - (void)shootNowTapped {
     size_t count = 0;
@@ -256,9 +279,7 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
 }
 - (void)tick {
     [self attach];
-    bool needAim = gLongAim.load(std::memory_order_relaxed);
-    bool needAuto = gAutoPlay.load(std::memory_order_relaxed);
-    if (!needAim && !needAuto) return;
+    if (!gAutoPlay.load(std::memory_order_relaxed)) return;
 
     double now = CFAbsoluteTimeGetCurrent();
     size_t count = 0;
@@ -267,24 +288,12 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
         if (now > gHoldStatusUntil) self.statusLabel.text = @"Chưa vào trận";
         return;
     }
-    if (needAim && gFldAimAssistMode) {
-        int32_t mode = 3; // FullTrajectory
-        fn_field_set(runner, gFldAimAssistMode, &mode);
-        if (gFldOnlineLock) {
-            uint8_t unlock = 0;
-            fn_field_set(runner, gFldOnlineLock, &unlock);
-        }
-    }
-    if (needAuto) {
-        if (now - gLastShotTime >= 2.5 && CanRunnerSubmitShot(runner)) {
-            gLastShotTime = now;
-            self.statusLabel.text = ExecuteAiShotOnRunner(runner, count);
-            gHoldStatusUntil = now + 2.5;
-        } else if (now > gHoldStatusUntil) {
-            self.statusLabel.text = @"Đã kết nối trận (chờ lượt)";
-        }
+    if (now - gLastShotTime >= 2.5 && CanRunnerSubmitShot(runner)) {
+        gLastShotTime = now;
+        self.statusLabel.text = ExecuteAiShotOnRunner(runner, count);
+        gHoldStatusUntil = now + 2.5;
     } else if (now > gHoldStatusUntil) {
-        self.statusLabel.text = @"Đã kết nối trận (Aim ON)";
+        self.statusLabel.text = @"Đã kết nối trận (chờ lượt)";
     }
 }
 - (void)attach {
@@ -314,29 +323,21 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     [self.button addTarget:self action:@selector(toggle) forControlEvents:UIControlEventTouchUpInside];
     [self.button addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
 
-    self.panel=[[UIView alloc] initWithFrame:CGRectMake(76,100,250,195)];
+    self.panel=[[UIView alloc] initWithFrame:CGRectMake(76,100,250,150)];
     self.panel.backgroundColor=[UIColor colorWithWhite:0.12 alpha:0.95];
     self.panel.layer.cornerRadius=12;
     self.panel.hidden=YES;
 
-    NSArray *titles=@[@"Đường ngắm dài", @"Tự động chơi (Auto)"];
-    for (NSUInteger i=0;i<titles.count;i++) {
-        UILabel *l=[[UILabel alloc] initWithFrame:CGRectMake(12,12+i*48,170,36)];
-        l.text=titles[i]; l.textColor=UIColor.whiteColor; l.font=[UIFont systemFontOfSize:14];
-        [self.panel addSubview:l];
-        UISwitch *s=[[UISwitch alloc] initWithFrame:CGRectMake(188,14+i*48,0,0)];
-        if (i == 0) {
-            s.on=gLongAim.load(std::memory_order_relaxed);
-            [s addTarget:self action:@selector(longAimChanged:) forControlEvents:UIControlEventValueChanged];
-        } else {
-            s.on=gAutoPlay.load(std::memory_order_relaxed);
-            [s addTarget:self action:@selector(autoPlayChanged:) forControlEvents:UIControlEventValueChanged];
-        }
-        [self.panel addSubview:s];
-    }
+    UILabel *l=[[UILabel alloc] initWithFrame:CGRectMake(12,14,170,36)];
+    l.text=@"Tự động chơi (Auto)"; l.textColor=UIColor.whiteColor; l.font=[UIFont systemFontOfSize:14];
+    [self.panel addSubview:l];
+    UISwitch *s=[[UISwitch alloc] initWithFrame:CGRectMake(188,16,0,0)];
+    s.on=gAutoPlay.load(std::memory_order_relaxed);
+    [s addTarget:self action:@selector(autoPlayChanged:) forControlEvents:UIControlEventValueChanged];
+    [self.panel addSubview:s];
 
     UIButton *shootBtn=[UIButton buttonWithType:UIButtonTypeSystem];
-    shootBtn.frame=CGRectMake(12,114,226,36);
+    shootBtn.frame=CGRectMake(12,64,226,36);
     shootBtn.backgroundColor=[UIColor colorWithRed:0.15 green:0.55 blue:0.95 alpha:1.0];
     shootBtn.layer.cornerRadius=8;
     [shootBtn setTitle:@"Bắn Auto 1 phát (Test)" forState:UIControlStateNormal];
@@ -344,8 +345,8 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     [shootBtn addTarget:self action:@selector(shootNowTapped) forControlEvents:UIControlEventTouchUpInside];
     [self.panel addSubview:shootBtn];
 
-    self.statusLabel=[[UILabel alloc] initWithFrame:CGRectMake(12,158,226,26)];
-    self.statusLabel.text=@"Sẵn sàng (IL2CPP)";
+    self.statusLabel=[[UILabel alloc] initWithFrame:CGRectMake(12,110,226,26)];
+    self.statusLabel.text=@"Sẵn sàng (Online+Offline)";
     self.statusLabel.textColor=UIColor.lightGrayColor;
     self.statusLabel.font=[UIFont systemFontOfSize:12];
     [self.panel addSubview:self.statusLabel];
