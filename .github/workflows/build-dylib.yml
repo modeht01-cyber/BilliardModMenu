@@ -22,7 +22,7 @@ jobs:
           ls -la "$HOME/theos/toolchain/linux/iphone/bin" || true
 
       - name: Build dylib
-        run: make
+        run: make CFLAGS="-Wno-deprecated-declarations"
 
       - name: Upload dylib artifact
         uses: actions/upload-artifact@v4
