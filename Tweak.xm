@@ -73,7 +73,7 @@ static void *gRunnerClass = nullptr;
 static void *gRunnerTypeObj = nullptr;
 static void *gFldBackend = nullptr;
 static void *gFldBridge = nullptr;
-static void *gFldCuePresenter = nullptr;
+static void *gFldShotConfig = nullptr;
 static void *gFldStateMachine = nullptr;
 static void *gFldExternalSnapshot = nullptr;
 static void *gFldExternalBalls = nullptr;
@@ -142,7 +142,7 @@ static bool EnsureRunnerMetadata(void) {
         gRunnerTypeObj       = fn_type_get_object(type);
         gFldBackend          = fn_get_field(gRunnerClass, "_backend");
         gFldBridge           = fn_get_field(gRunnerClass, "_rulesBridge");
-        gFldCuePresenter     = fn_get_field(gRunnerClass, "_cuePresenter");
+        gFldShotConfig       = fn_get_field(gRunnerClass, "_shotConfig");
         gFldStateMachine     = fn_get_field(gRunnerClass, "_stateMachine");
         gFldExternalSnapshot = fn_get_field(gRunnerClass, "_externalAuthoritativeSnapshot");
         gFldExternalBalls    = fn_get_field(gRunnerClass, "_externalAuthoritativeBalls");
@@ -187,12 +187,12 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     if (!runner || !gSlideFound) return @"Chưa vào trận";
     void *backend      = GetFieldPtr(runner, gFldBackend);
     void *bridge       = GetFieldPtr(runner, gFldBridge);
-    void *cuePresenter = GetFieldPtr(runner, gFldCuePresenter);
+    void *shotConfig   = GetFieldPtr(runner, gFldShotConfig);
     void *stateMachine = GetFieldPtr(runner, gFldStateMachine);
 
-    if (!backend || !cuePresenter) {
-        return [NSString stringWithFormat:@"Thiếu ptr B=%d R=%d C=%d S=%d N=%zu",
-                backend != nullptr, bridge != nullptr, cuePresenter != nullptr, stateMachine != nullptr, count];
+    if (!backend || !shotConfig) {
+        return [NSString stringWithFormat:@"Thiếu ptr B=%d R=%d SC=%d S=%d N=%zu",
+                backend != nullptr, bridge != nullptr, shotConfig != nullptr, stateMachine != nullptr, count];
     }
 
     static void *plannerKlass = nullptr;
@@ -247,9 +247,9 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     using SetElevationFn = void (*)(void *ctrl, double deg, int32_t flag, void *method);
     using ExecShotFn     = void (*)(void *runner, double speed, int32_t instant, uintptr_t nullableZero, void *method);
 
-    ((SetAzimuthFn)(gUnitySlide + kSetAzimuthRadRVA))(cuePresenter, dec.azimuthRad, nullptr);
-    ((SetTipFn)(gUnitySlide + kSetTipOffsetRVA))(cuePresenter, dec.tipOffsetA, dec.tipOffsetB, 1, nullptr);
-    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(cuePresenter, dec.elevationDeg * (3.14159265358979323846 / 180.0), 1, nullptr);
+    ((SetAzimuthFn)(gUnitySlide + kSetAzimuthRadRVA))(shotConfig, dec.azimuthRad, nullptr);
+    ((SetTipFn)(gUnitySlide + kSetTipOffsetRVA))(shotConfig, dec.tipOffsetA, dec.tipOffsetB, 1, nullptr);
+    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(shotConfig, dec.elevationDeg, 1, nullptr);
     ((ExecShotFn)(gUnitySlide + kExecuteShotProgrammaticallyRVA))(runner, dec.speedMps, 0, 0, nullptr);
     return [NSString stringWithFormat:@"Đã bắn! v=%.1f", dec.speedMps];
 }
