@@ -18,7 +18,8 @@ jobs:
           sudo apt-get install -y fakeroot git perl zip unzip curl xz-utils
           export THEOS="$HOME/theos"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
-          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)"
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
+          if [ ! -d "$HOME/theos/sdks/iPhoneOS16.5.sdk" ]; then rm -rf "$HOME/theos/sdks" && git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"; fi
           ls -la "$HOME/theos/toolchain/linux/iphone/bin" || true
 
       - name: Build dylib
