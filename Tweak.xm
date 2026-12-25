@@ -11,6 +11,7 @@ static constexpr uintptr_t kSetAzimuthRadRVA              = 0x1F850B8;
 static constexpr uintptr_t kSetTipOffsetRVA               = 0x1F85718;
 static constexpr uintptr_t kSetElevationDegRVA            = 0x1F855A8;
 static constexpr uintptr_t kExecuteShotProgrammaticallyRVA= 0x1FF9784;
+static constexpr uintptr_t kGetCanSubmitShotNowRVA        = 0x1F66198;
 static constexpr uintptr_t kFindObjectsByTypeRVA          = 0x4BC7534;
 
 // Minimal IL2CPP C API types resolved via dlsym
@@ -130,23 +131,12 @@ static void *GetActiveMatchRunner(void) {
 }
 
 static bool CanRunnerSubmitShot(void *runner) {
-    if (!runner || !fn_get_method || !fn_runtime_invoke) return true;
+    if (!runner || !gSlideFound) return false;
     void *stateMachine = *(void **)((uintptr_t)runner + 0x90);
     if (!stateMachine) return false;
-    static void *canSubmitMethod = nullptr;
-    if (!canSubmitMethod) {
-        void *img = FindImageByName("Billiards.Match.Domain");
-        if (img) {
-            void *smKlass = fn_class_from_name(img, "Billiards.Match.Domain", "MatchStateMachine");
-            if (smKlass) canSubmitMethod = fn_get_method(smKlass, "CanSubmitShotNow", 0);
-        }
-    }
-    if (!canSubmitMethod) return true;
-    void *exc = nullptr;
-    void *res = fn_runtime_invoke(canSubmitMethod, stateMachine, nullptr, &exc);
-    if (exc || !res) return false;
-    uint8_t val = *(uint8_t *)((uintptr_t)res + 0x10);
-    return val != 0;
+    using GetCanSubmitFn = uint8_t (*)(void *sm, void *method);
+    auto fn = (GetCanSubmitFn)(gUnitySlide + kGetCanSubmitShotNowRVA);
+    return (fn(stateMachine, nullptr) & 1) != 0;
 }
 
 static const char *ExecuteAiShotOnRunner(void *runner) {
