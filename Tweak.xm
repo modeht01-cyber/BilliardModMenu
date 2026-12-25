@@ -6,15 +6,15 @@
 #include <string.h>
 
 // Verified RVAs in UnityFramework (__TEXT vmaddr = 0)
-static constexpr uintptr_t kChooseAuthoritativeShotRVA    = 0x1F4E034;
-static constexpr uintptr_t kSetAzimuthRadRVA              = 0x1F850B8;
-static constexpr uintptr_t kSetTipOffsetRVA               = 0x1F85718;
-static constexpr uintptr_t kSetElevationDegRVA            = 0x1F855A8;
-static constexpr uintptr_t kExecuteShotProgrammaticallyRVA= 0x1FF9784;
-static constexpr uintptr_t kGetCanSubmitShotNowRVA        = 0x1F66198;
-static constexpr uintptr_t kFindObjectsByTypeRVA          = 0x4BC7534;
+static constexpr uintptr_t kChooseAuthoritativeShotRVA     = 0x1F4E034;
+static constexpr uintptr_t kSetAzimuthRadRVA               = 0x1F850B8;
+static constexpr uintptr_t kSetTipOffsetRVA                = 0x1F85718;
+static constexpr uintptr_t kSetElevationDegRVA             = 0x1F855A8;
+static constexpr uintptr_t kExecuteShotProgrammaticallyRVA = 0x1FF9784;
+static constexpr uintptr_t kGetCanSubmitShotNowRVA         = 0x1F66198;
+static constexpr uintptr_t kFindObjectsByTypeRVA           = 0x4BC7534;
 
-// Minimal IL2CPP C API types resolved via dlsym
+// IL2CPP C API types resolved via dlsym
 typedef void *(*il2cpp_domain_get_t)(void);
 typedef void *(*il2cpp_thread_attach_t)(void *domain);
 typedef void **(*il2cpp_domain_get_assemblies_t)(void *domain, size_t *size);
@@ -23,8 +23,9 @@ typedef const char *(*il2cpp_image_get_name_t)(void *image);
 typedef void *(*il2cpp_class_from_name_t)(void *image, const char *namespaze, const char *name);
 typedef void *(*il2cpp_class_get_type_t)(void *klass);
 typedef void *(*il2cpp_type_get_object_t)(void *type);
-typedef void *(*il2cpp_class_get_method_from_name_t)(void *klass, const char *name, int argsCount);
-typedef void *(*il2cpp_runtime_invoke_t)(void *method, void *obj, void **params, void **exc);
+typedef void *(*il2cpp_class_get_field_from_name_t)(void *klass, const char *name);
+typedef void (*il2cpp_field_get_value_t)(void *obj, void *field, void *value);
+typedef void (*il2cpp_field_set_value_t)(void *obj, void *field, void *value);
 
 struct Il2CppArrayHeader {
     void *klass;
@@ -50,6 +51,7 @@ static std::atomic_bool gAutoPlay(false);
 static uintptr_t gUnitySlide = 0;
 static bool gSlideFound = false;
 static double gLastShotTime = 0;
+static double gHoldStatusUntil = 0;
 
 static il2cpp_domain_get_t fn_domain_get = nullptr;
 static il2cpp_thread_attach_t fn_thread_attach = nullptr;
@@ -59,8 +61,18 @@ static il2cpp_image_get_name_t fn_image_get_name = nullptr;
 static il2cpp_class_from_name_t fn_class_from_name = nullptr;
 static il2cpp_class_get_type_t fn_class_get_type = nullptr;
 static il2cpp_type_get_object_t fn_type_get_object = nullptr;
-static il2cpp_class_get_method_from_name_t fn_get_method = nullptr;
-static il2cpp_runtime_invoke_t fn_runtime_invoke = nullptr;
+static il2cpp_class_get_field_from_name_t fn_get_field = nullptr;
+static il2cpp_field_get_value_t fn_field_get = nullptr;
+static il2cpp_field_set_value_t fn_field_set = nullptr;
+
+static void *gRunnerClass = nullptr;
+static void *gRunnerTypeObj = nullptr;
+static void *gFldBackend = nullptr;
+static void *gFldBridge = nullptr;
+static void *gFldCuePresenter = nullptr;
+static void *gFldStateMachine = nullptr;
+static void *gFldAimAssistMode = nullptr;
+static void *gFldOnlineLock = nullptr;
 
 static bool InitIl2CppApi(void) {
     if (!gSlideFound) {
@@ -83,11 +95,13 @@ static bool InitIl2CppApi(void) {
         fn_class_from_name = (il2cpp_class_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_from_name");
         fn_class_get_type  = (il2cpp_class_get_type_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_type");
         fn_type_get_object = (il2cpp_type_get_object_t)dlsym(RTLD_DEFAULT, "il2cpp_type_get_object");
-        fn_get_method      = (il2cpp_class_get_method_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_method_from_name");
-        fn_runtime_invoke  = (il2cpp_runtime_invoke_t)dlsym(RTLD_DEFAULT, "il2cpp_runtime_invoke");
+        fn_get_field       = (il2cpp_class_get_field_from_name_t)dlsym(RTLD_DEFAULT, "il2cpp_class_get_field_from_name");
+        fn_field_get       = (il2cpp_field_get_value_t)dlsym(RTLD_DEFAULT, "il2cpp_field_get_value");
+        fn_field_set       = (il2cpp_field_set_value_t)dlsym(RTLD_DEFAULT, "il2cpp_field_set_value");
     }
     return fn_domain_get && fn_thread_attach && fn_get_assemblies && fn_get_image &&
-           fn_image_get_name && fn_class_from_name && fn_class_get_type && fn_type_get_object;
+           fn_image_get_name && fn_class_from_name && fn_class_get_type && fn_type_get_object &&
+           fn_get_field && fn_field_get && fn_field_set;
 }
 
 static void *FindImageByName(const char *targetName) {
@@ -106,63 +120,90 @@ static void *FindImageByName(const char *targetName) {
     return nullptr;
 }
 
-static void *GetActiveMatchRunner(void) {
-    if (!InitIl2CppApi()) return nullptr;
-    static void *runnerTypeObj = nullptr;
-    if (!runnerTypeObj) {
+static bool EnsureRunnerMetadata(void) {
+    if (!InitIl2CppApi()) return false;
+    void *domain = fn_domain_get();
+    if (domain) fn_thread_attach(domain);
+    if (!gRunnerTypeObj) {
         void *img = FindImageByName("Billiards.Match.Runtime");
-        if (!img) return nullptr;
-        void *klass = fn_class_from_name(img, "Billiards.Match.Runtime", "MatchSessionRunner");
-        if (!klass) return nullptr;
-        void *type = fn_class_get_type(klass);
-        if (!type) return nullptr;
-        runnerTypeObj = fn_type_get_object(type);
-    } else {
-        void *domain = fn_domain_get();
-        if (domain) fn_thread_attach(domain);
+        if (!img) return false;
+        gRunnerClass = fn_class_from_name(img, "Billiards.Match.Runtime", "MatchSessionRunner");
+        if (!gRunnerClass) return false;
+        void *type = fn_class_get_type(gRunnerClass);
+        if (!type) return false;
+        gRunnerTypeObj = fn_type_get_object(type);
+        gFldBackend       = fn_get_field(gRunnerClass, "_backend");
+        gFldBridge        = fn_get_field(gRunnerClass, "_rulesBridge");
+        gFldCuePresenter  = fn_get_field(gRunnerClass, "_cuePresenter");
+        gFldStateMachine  = fn_get_field(gRunnerClass, "_stateMachine");
+        gFldAimAssistMode = fn_get_field(gRunnerClass, "_aimAssistMode");
+        gFldOnlineLock    = fn_get_field(gRunnerClass, "_onlineAimlineLockActive");
     }
-    if (!runnerTypeObj) return nullptr;
+    return gRunnerTypeObj != nullptr;
+}
 
+static void *GetFieldPtr(void *obj, void *field) {
+    if (!obj || !field) return nullptr;
+    void *val = nullptr;
+    fn_field_get(obj, field, &val);
+    return val;
+}
+
+static void *GetActiveMatchRunner(size_t *outCount) {
+    if (outCount) *outCount = 0;
+    if (!EnsureRunnerMetadata()) return nullptr;
     using FindObjectsByTypeFn = Il2CppArrayHeader *(*)(void *typeObj, int32_t findInactive, int32_t sortMode, void *method);
     auto findFn = (FindObjectsByTypeFn)(gUnitySlide + kFindObjectsByTypeRVA);
-    Il2CppArrayHeader *arr = findFn(runnerTypeObj, 0, 0, nullptr);
+    Il2CppArrayHeader *arr = findFn(gRunnerTypeObj, 0, 0, nullptr);
     if (!arr || arr->max_length == 0) return nullptr;
+    if (outCount) *outCount = (size_t)arr->max_length;
+    for (uintptr_t i = 0; i < arr->max_length; ++i) {
+        void *r = arr->vector[i];
+        if (!r) continue;
+        if (GetFieldPtr(r, gFldBackend) && GetFieldPtr(r, gFldStateMachine)) return r;
+    }
     return arr->vector[0];
 }
 
 static bool CanRunnerSubmitShot(void *runner) {
     if (!runner || !gSlideFound) return false;
-    void *stateMachine = *(void **)((uintptr_t)runner + 0x90);
+    void *stateMachine = GetFieldPtr(runner, gFldStateMachine);
     if (!stateMachine) return false;
     using GetCanSubmitFn = uint8_t (*)(void *sm, void *method);
     auto fn = (GetCanSubmitFn)(gUnitySlide + kGetCanSubmitShotNowRVA);
     return (fn(stateMachine, nullptr) & 1) != 0;
 }
 
-static const char *ExecuteAiShotOnRunner(void *runner) {
-    if (!runner || !gSlideFound) return "Chưa vào trận";
-    void *backend = *(void **)((uintptr_t)runner + 0x540);
-    void *bridge  = *(void **)((uintptr_t)runner + 0x310);
-    void *aimCtrl = *(void **)((uintptr_t)runner + 0x98);
-    if (!backend || !bridge || !aimCtrl) return "Thiếu dữ liệu trận";
+static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
+    if (!runner || !gSlideFound) return @"Chưa vào trận";
+    void *backend      = GetFieldPtr(runner, gFldBackend);
+    void *bridge       = GetFieldPtr(runner, gFldBridge);
+    void *cuePresenter = GetFieldPtr(runner, gFldCuePresenter);
+    void *stateMachine = GetFieldPtr(runner, gFldStateMachine);
 
-    // x8 sret handled automatically by ARM64 ABI when returning MatchAiDecisionBuf by value
+    if (!backend || !cuePresenter) {
+        return [NSString stringWithFormat:@"Thiếu ptr B=%d R=%d C=%d S=%d N=%zu",
+                backend != nullptr, bridge != nullptr, cuePresenter != nullptr, stateMachine != nullptr, count];
+    }
+
     using ChooseShotFn = MatchAiDecisionBuf (*)(void *backend, void *bridge, int32_t skillTier, int32_t seed, void *method);
     auto chooseFn = (ChooseShotFn)(gUnitySlide + kChooseAuthoritativeShotRVA);
     MatchAiDecisionBuf dec = chooseFn(backend, bridge, 7, (int32_t)(CFAbsoluteTimeGetCurrent() * 1000.0), nullptr);
 
-    if (dec.speedMps <= 0.05 || dec.speedMps > 50.0) return "AI không tìm thấy cú đánh";
+    if (dec.speedMps <= 0.05 || dec.speedMps > 50.0) {
+        return [NSString stringWithFormat:@"AI kẹt speed=%.2f", dec.speedMps];
+    }
 
     using SetAzimuthFn   = void (*)(void *ctrl, double rad, void *method);
     using SetTipFn       = void (*)(void *ctrl, double a, double b, int32_t flag, void *method);
     using SetElevationFn = void (*)(void *ctrl, double deg, int32_t flag, void *method);
     using ExecShotFn     = void (*)(void *runner, double speed, int32_t instant, uintptr_t nullableZero, void *method);
 
-    ((SetAzimuthFn)(gUnitySlide + kSetAzimuthRadRVA))(aimCtrl, dec.azimuthRad, nullptr);
-    ((SetTipFn)(gUnitySlide + kSetTipOffsetRVA))(aimCtrl, dec.tipOffsetA, dec.tipOffsetB, 1, nullptr);
-    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(aimCtrl, dec.elevationDeg * (3.14159265358979323846 / 180.0), 1, nullptr);
+    ((SetAzimuthFn)(gUnitySlide + kSetAzimuthRadRVA))(cuePresenter, dec.azimuthRad, nullptr);
+    ((SetTipFn)(gUnitySlide + kSetTipOffsetRVA))(cuePresenter, dec.tipOffsetA, dec.tipOffsetB, 1, nullptr);
+    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(cuePresenter, dec.elevationDeg * (3.14159265358979323846 / 180.0), 1, nullptr);
     ((ExecShotFn)(gUnitySlide + kExecuteShotProgrammaticallyRVA))(runner, dec.speedMps, 0, 0, nullptr);
-    return "Đã bắn Auto!";
+    return [NSString stringWithFormat:@"Đã bắn! v=%.1f", dec.speedMps];
 }
 
 @interface BilliardMenu : NSObject
@@ -179,9 +220,10 @@ static const char *ExecuteAiShotOnRunner(void *runner) {
 - (void)longAimChanged:(UISwitch *)sender { gLongAim.store(sender.on, std::memory_order_relaxed); }
 - (void)autoPlayChanged:(UISwitch *)sender { gAutoPlay.store(sender.on, std::memory_order_relaxed); }
 - (void)shootNowTapped {
-    void *runner = GetActiveMatchRunner();
-    const char *msg = ExecuteAiShotOnRunner(runner);
-    self.statusLabel.text = [NSString stringWithUTF8String:msg];
+    size_t count = 0;
+    void *runner = GetActiveMatchRunner(&count);
+    self.statusLabel.text = ExecuteAiShotOnRunner(runner, count);
+    gHoldStatusUntil = CFAbsoluteTimeGetCurrent() + 2.5;
 }
 - (void)toggle { self.panel.hidden = !self.panel.hidden; }
 - (void)drag:(UIPanGestureRecognizer *)g {
@@ -194,24 +236,30 @@ static const char *ExecuteAiShotOnRunner(void *runner) {
     bool needAuto = gAutoPlay.load(std::memory_order_relaxed);
     if (!needAim && !needAuto) return;
 
-    void *runner = GetActiveMatchRunner();
+    double now = CFAbsoluteTimeGetCurrent();
+    size_t count = 0;
+    void *runner = GetActiveMatchRunner(&count);
     if (!runner) {
-        self.statusLabel.text = @"Trạng thái: Chưa vào trận";
+        if (now > gHoldStatusUntil) self.statusLabel.text = @"Chưa vào trận";
         return;
     }
-    if (needAim) {
-        *(int32_t *)((uintptr_t)runner + 0x55c) = 3; // FullTrajectory
+    if (needAim && gFldAimAssistMode) {
+        int32_t mode = 3; // FullTrajectory
+        fn_field_set(runner, gFldAimAssistMode, &mode);
+        if (gFldOnlineLock) {
+            uint8_t unlock = 0;
+            fn_field_set(runner, gFldOnlineLock, &unlock);
+        }
     }
     if (needAuto) {
-        double now = CFAbsoluteTimeGetCurrent();
         if (now - gLastShotTime >= 2.5 && CanRunnerSubmitShot(runner)) {
             gLastShotTime = now;
-            const char *msg = ExecuteAiShotOnRunner(runner);
-            self.statusLabel.text = [NSString stringWithUTF8String:msg];
-        } else {
+            self.statusLabel.text = ExecuteAiShotOnRunner(runner, count);
+            gHoldStatusUntil = now + 2.5;
+        } else if (now > gHoldStatusUntil) {
             self.statusLabel.text = @"Đã kết nối trận (chờ lượt)";
         }
-    } else {
+    } else if (now > gHoldStatusUntil) {
         self.statusLabel.text = @"Đã kết nối trận (Aim ON)";
     }
 }
