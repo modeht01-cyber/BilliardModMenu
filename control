@@ -1,0 +1,9 @@
+Package: com.quangvodevlor.billiardmodmenu
+Name: BilliardModMenu
+Version: 0.1.0
+Architecture: iphoneos-arm
+Description: Unimplemented menu prototype
+Maintainer: AGI07
+Author: AGI07
+Section: Tweaks
+Depends: mobilesubstrate
