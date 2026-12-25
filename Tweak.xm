@@ -53,7 +53,22 @@ static void TryInstallHook(void) {
     CGPoint c=v.center; c.x=MAX(24,MIN(parent.bounds.size.width-24,c.x+delta.x)); c.y=MAX(24,MIN(parent.bounds.size.height-24,c.y+delta.y)); v.center=c; [g setTranslation:CGPointZero inView:parent];
 }
 - (void)attach {
-    UIWindow *window=UIApplication.sharedApplication.keyWindow;
+    UIWindow *window = UIApplication.sharedApplication.keyWindow;
+    if (!window) {
+        if (@available(iOS 13.0, *)) {
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]]) {
+                    UIWindowScene *ws = (UIWindowScene *)scene;
+                    for (UIWindow *w in ws.windows) {
+                        if (w.isKeyWindow) { window = w; break; }
+                    }
+                    if (!window) window = ws.windows.firstObject;
+                    if (window) break;
+                }
+            }
+        }
+    }
+    if (!window) window = UIApplication.sharedApplication.windows.firstObject;
     if (!window) return;
     if (self.button.superview == window) return;
     [self.button removeFromSuperview]; [self.panel removeFromSuperview];
@@ -69,4 +84,4 @@ static void TryInstallHook(void) {
     [window addSubview:self.panel]; [window addSubview:self.button];
 }
 @end
-%ctor { dispatch_async(dispatch_get_main_queue(), ^{ TryInstallHook(); [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) { TryInstallHook(); if (gHookInstalled) [timer invalidate]; }]; [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){ [[BilliardMenu shared] attach]; }]; [[BilliardMenu shared] attach]; }); }
+%ctor { dispatch_async(dispatch_get_main_queue(), ^{ TryInstallHook(); [NSTimer scheduledTimerWithTimeInterval:2.0 repeats:YES block:^(NSTimer *timer) { TryInstallHook(); [[BilliardMenu shared] attach]; if (gHookInstalled && [BilliardMenu shared].button.superview) [timer invalidate]; }]; [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n){ [[BilliardMenu shared] attach]; }]; [[BilliardMenu shared] attach]; }); }
