@@ -4,6 +4,7 @@
 #include <atomic>
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
 
 // Verified RVAs in UnityFramework (__TEXT vmaddr = 0)
 static constexpr uintptr_t kSetAzimuthRadRVA               = 0x1F850B8;
@@ -45,7 +46,6 @@ struct MatchAiDecisionBuf {
     double elevationDeg;  // +0x18
     double tipOffsetA;    // +0x20
     double tipOffsetB;    // +0x28
-    uint8_t rest[208];    // +0x30..+0xFF safety padding
 };
 
 static std::atomic_bool gAutoPlay(false);
@@ -218,8 +218,9 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
         void *params[4] = { backend, bridge, &tier, &seed };
         boxedDec = fn_runtime_invoke(chooseAuthMethod, nullptr, params, &exc);
     } else if (chooseSnapMethod) {
+        // AuthoritativeGameplayStateSnapshot is a reference type, not a value type.
         void *snapshot = GetFieldPtr(runner, gFldExternalSnapshot);
-        void *balls    = GetFieldPtr(runner, gFldExternalBalls);
+        void *balls = GetFieldPtr(runner, gFldExternalBalls);
         if (!balls) balls = GetFieldPtr(runner, gFldCurrentBalls);
         if (!snapshot || !balls) {
             return [NSString stringWithFormat:@"Online thiếu Snp=%d Bls=%d",
@@ -237,8 +238,13 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
         return exc ? @"AI exception (đã chặn văng)" : @"AI trả về null";
     }
 
-    MatchAiDecisionBuf dec = *(MatchAiDecisionBuf *)fn_unbox(boxedDec);
-    if (dec.speedMps <= 0.05 || dec.speedMps > 50.0) {
+    void *unboxed = fn_unbox(boxedDec);
+    if (!unboxed) return @"AI không có dữ liệu cú đánh";
+    MatchAiDecisionBuf dec;
+    memcpy(&dec, unboxed, sizeof(dec));
+    if (!isfinite(dec.speedMps) || !isfinite(dec.azimuthRad) ||
+        !isfinite(dec.elevationDeg) || !isfinite(dec.tipOffsetA) ||
+        !isfinite(dec.tipOffsetB) || dec.speedMps <= 0.05 || dec.speedMps > 50.0) {
         return [NSString stringWithFormat:@"AI kẹt speed=%.2f", dec.speedMps];
     }
 
@@ -249,7 +255,7 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
 
     ((SetAzimuthFn)(gUnitySlide + kSetAzimuthRadRVA))(shotConfig, dec.azimuthRad, nullptr);
     ((SetTipFn)(gUnitySlide + kSetTipOffsetRVA))(shotConfig, dec.tipOffsetA, dec.tipOffsetB, 1, nullptr);
-    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(shotConfig, dec.elevationDeg, 1, nullptr);
+    ((SetElevationFn)(gUnitySlide + kSetElevationDegRVA))(shotConfig, dec.elevationDeg * (180.0 / 3.14159265358979323846), 1, nullptr);
     ((ExecShotFn)(gUnitySlide + kExecuteShotProgrammaticallyRVA))(runner, dec.speedMps, 0, 0, nullptr);
     return [NSString stringWithFormat:@"Đã bắn! v=%.1f", dec.speedMps];
 }
