@@ -1,6 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
-#import <substrate.h>
+#import <dlfcn.h>
 #include <atomic>
 #include <stdint.h>
 #include <string.h>
@@ -28,8 +28,11 @@ static void TryInstallHook(void) {
         // Refuse an unfamiliar build instead of hooking a stale RVA.
         static const unsigned char expected[] = {0xeb, 0x2b, 0xbb, 0x6d, 0xe9, 0x23, 0x01, 0x6d, 0xf6, 0x57, 0x02, 0xa9, 0xf4, 0x4f, 0x03, 0xa9};
         if (memcmp((const void *)target, expected, sizeof(expected)) != 0) return;
-        MSHookFunction((void *)target, (void *)&hookedBuildTrimmedPath,
-                       (void **)&originalBuildTrimmedPath);
+        using MSHookFn = void (*)(void *, void *, void **);
+        MSHookFn hookFn = (MSHookFn)dlsym(RTLD_DEFAULT, "MSHookFunction");
+        if (!hookFn) return;
+        hookFn((void *)target, (void *)&hookedBuildTrimmedPath,
+               (void **)&originalBuildTrimmedPath);
         gHookInstalled = originalBuildTrimmedPath != nullptr;
         return;
     }
