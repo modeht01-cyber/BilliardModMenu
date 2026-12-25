@@ -12,16 +12,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Theos, SDKs, and Linux iOS Toolchain
+      - name: Install Theos (official installer)
         run: |
           sudo apt-get update
           sudo apt-get install -y fakeroot git perl zip unzip curl xz-utils
-          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          rm -rf "$HOME/theos/sdks"
-          git clone --depth 1 https://github.com/theos/sdks.git "$HOME/theos/sdks"
-          mkdir -p "$HOME/theos/toolchain/linux/iphone"
-          curl -fsSL https://github.com/theos/theos/releases/latest/download/iOS-toolchain-linux.tar.xz | tar -xJ -C "$HOME/theos/toolchain/linux/iphone"
+          export THEOS="$HOME/theos"
           echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          bash -c "$(curl -fsSL https://raw.githubusercontent.com/theos/theos/master/bin/install-theos)" || true
+          ls -la "$HOME/theos/toolchain/linux/iphone/bin" || true
 
       - name: Build dylib
         run: make
