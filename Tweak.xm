@@ -181,7 +181,7 @@ static NSString *ExecuteAiShotOnRunner(void *runner, size_t count) {
     void *cuePresenter = GetFieldPtr(runner, gFldCuePresenter);
     void *stateMachine = GetFieldPtr(runner, gFldStateMachine);
 
-    if (!backend || !cuePresenter) {
+    if (!backend || !bridge || !cuePresenter) {
         return [NSString stringWithFormat:@"Thiếu ptr B=%d R=%d C=%d S=%d N=%zu",
                 backend != nullptr, bridge != nullptr, cuePresenter != nullptr, stateMachine != nullptr, count];
     }
